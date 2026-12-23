@@ -1,0 +1,9 @@
+[theme]
+primaryColor = "#2e7d32"
+[server]
+maxUploadSize = 2000
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"

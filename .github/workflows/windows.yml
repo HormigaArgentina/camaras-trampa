@@ -1,0 +1,68 @@
+name: Programa para Windows
+
+on:
+  push:
+    tags: ["v*"]          # al crear una versión (ej. v0.1.0) se publica el instalador
+  workflow_dispatch:      # también se puede lanzar a mano desde la pestaña Actions
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pywebview pytest
+
+      - name: Pruebas
+        run: python -m pytest -q tests
+
+      - name: Compilar el programa
+        shell: pwsh
+        run: |
+          $v = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "dev-${{ github.run_number }}" }
+          Set-Content -Path core/_version.py -Value "__version__ = `"$v`"" -Encoding utf8
+          pyinstaller CamarasTrampa.spec --noconfirm
+
+      - name: Probar el programa compilado con una foto de muestra
+        shell: pwsh
+        run: |
+          $env:CT_HOME = "$env:RUNNER_TEMP\ct"
+          # foto pública: Orinoquía Camera Traps (LILA BC, licencia CDLA-Permissive)
+          New-Item -ItemType Directory muestra | Out-Null
+          Invoke-WebRequest "https://storage.googleapis.com/public-datasets-lila/orinoquia-camera-traps/public/A01/04300709.JPG" -OutFile muestra\foto.jpg
+          $p = Start-Process -FilePath "dist\CamarasTrampa\CamarasTrampa.exe" `
+               -ArgumentList '--procesar', "$PWD\muestra", 'PRUEBA' -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\ct\ultimo_procesamiento.txt" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "El programa compilado fallo (codigo $($p.ExitCode))" }
+
+      - name: Crear instalador
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $v = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "dev-${{ github.run_number }}" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" instalador.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instalador-windows
+          path: Output/*.exe
+          retention-days: 14
+
+      - name: Publicar versión
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Output/*.exe
+          generate_release_notes: true
