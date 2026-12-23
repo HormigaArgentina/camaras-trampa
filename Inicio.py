@@ -1,10 +1,18 @@
 """Página de inicio. Ejecutar con:  streamlit run Inicio.py"""
 import streamlit as st
 
-from core import db
-from core.ui import page
+from core import db, guia
+from core.ui import institucional, page
 
-page("Inicio", "🦌")
+page("Inicio", "🦌", encabezado=False)
+
+if institucional:
+    institucional.encabezado()
+else:
+    st.title("🦌 Cámaras Trampa")
+
+guia.pregunta()
+st.divider()
 
 ev = db.df("SELECT md_estado, revisado, especie FROM events")
 media = db.df("SELECT tipo, size_bytes FROM media")
@@ -17,10 +25,12 @@ c[2].metric("Eventos (disparos)", len(ev))
 c[3].metric("Con animal (detector)", int((ev["md_estado"] == "animal").sum()) if len(ev) else 0)
 c[4].metric("Revisados por experto", int(ev["revisado"].sum()) if len(ev) else 0)
 
-st.markdown(
-    """
-### Flujo de trabajo
+if institucional:
+    institucional.mision()
 
+with st.expander("Qué hace cada página del menú"):
+    st.markdown(
+        """
 1. **⚙️ Configuración**: cargá las cámaras (ID, sitio, coordenadas, fechas de instalación y retiro) y la lista de especies.
    En la lista se indica qué especies **no** guardan imagen (vacas, caballos, ovejas…): se registran en la planilla pero sus fotos no se copian.
 2. **📥 Procesar**: indicá la carpeta de la tarjeta SD (o una carpeta con una subcarpeta por cámara). El sistema:
@@ -34,4 +44,7 @@ st.markdown(
 5. **📊 Análisis**: abundancia relativa (IAR), ocupación, diversidad, curvas de acumulación, ritmos de actividad (relojes), solapamiento.
 6. **💾 Exportar**: planilla Excel/CSV y copia ordenada (por cámara y especie) de las imágenes que valen la pena, por ejemplo a Dropbox.
 """
-)
+    )
+
+if institucional:
+    institucional.contacto()

@@ -32,6 +32,42 @@ def load_species(csv_path: str | Path | None = None) -> pd.DataFrame:
     return df
 
 
+def canonical(name: str, listed) -> str:
+    """El nombre con que `name` figura en la lista. Los animales domésticos se escriben de dos formas
+    (Canis lupus familiaris / Canis familiaris) y son la misma especie."""
+    listed = list(listed)
+    if name in listed:
+        return name
+
+    def key(s):
+        w = s.split()
+        return (w[0], w[-1]) if len(w) > 1 else None
+
+    same = [s for s in listed if key(s) and key(s) == key(name)]
+    return same[0] if len(same) == 1 else name
+
+
+def missing_species(names, listed) -> list[str]:
+    """Cuáles de `names` no están en la lista, con ningún nombre: la IA no las puede proponer."""
+    listed = list(listed)
+    return sorted({n for n in names if canonical(n, listed) not in listed})
+
+
+def add_species(names) -> list[str]:
+    """Agrega especies a la lista del proyecto, con los datos de la lista inicial si están ahí."""
+    from . import cloudsync, db
+
+    sp = pd.read_csv(species_csv_path(), dtype=str).fillna("")
+    base = pd.read_csv(DEFAULT_CSV, dtype=str).fillna("").set_index("cientifico", drop=False)
+    new = missing_species(names, sp["cientifico"].str.strip())
+    if new:
+        rows = [base.loc[n].to_dict() if n in base.index else
+                {"cientifico": n, "comun": n, "grupo": "otro", "guardar_imagen": "1", "prompt": ""} for n in new]
+        pd.concat([sp, pd.DataFrame(rows)], ignore_index=True).fillna("").to_csv(db.SPECIES_PATH, index=False)
+        cloudsync.push_db(db.WORKSPACE, force=True)
+    return new
+
+
 def prompt_for(row) -> str:
     """Texto que se le pasa a BioCLIP para cada especie."""
     if row.get("prompt"):

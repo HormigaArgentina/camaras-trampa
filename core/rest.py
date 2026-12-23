@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy import optimize, stats
+from scipy import optimize, special, stats
 
 DISTS = {
     "exponencial": (stats.expon, 1),
@@ -38,6 +38,22 @@ def _make(name: str, theta: np.ndarray):
     return dist(t[0], scale=t[1])  # lognormal: sigma, exp(mu)
 
 
+def _loglik(name: str, theta: np.ndarray, t: np.ndarray, tc: np.ndarray) -> float:
+    """Log-verosimilitud: densidad de los tiempos completos `t` + supervivencia de los censurados `tc`.
+    Mismas fórmulas que scipy.stats, escritas directamente: el bootstrap la evalúa cientos de miles de veces."""
+    p = np.exp(theta)
+    if name == "exponencial":
+        return -len(t) * np.log(p[0]) - (t.sum() + tc.sum()) / p[0]
+    a, z, zc = p[0], t / p[1], tc / p[1]
+    if name == "Weibull":
+        return (np.log(a / p[1]) + (a - 1) * np.log(z) - z ** a).sum() - (zc ** a).sum()
+    if name == "gamma":
+        return (((a - 1) * np.log(z) - z - special.gammaln(a) - np.log(p[1])).sum()
+                + np.log(special.gammaincc(a, zc)).sum())
+    y, yc = np.log(z) / a, np.log(zc) / a  # lognormal
+    return (-y ** 2 / 2 - np.log(a * t) - np.log(2 * np.pi) / 2).sum() + special.log_ndtr(-yc).sum()
+
+
 def fit_staying_time(t: np.ndarray, censored: np.ndarray) -> dict:
     """Ajusta las distribuciones por máxima verosimilitud con censura a la derecha y
     elige la de menor AIC. Devuelve el tiempo medio E[T] y la tabla de ajustes."""
@@ -50,8 +66,8 @@ def fit_staying_time(t: np.ndarray, censored: np.ndarray) -> dict:
     rows = []
     for name, (_, k) in DISTS.items():
         def nll(theta, name=name):
-            d = _make(name, theta)
-            ll = d.logpdf(t[~c]).sum() + d.logsf(t[c]).sum()
+            with np.errstate(all="ignore"):  # los valores extremos que prueba el optimizador se descartan abajo
+                ll = _loglik(name, theta, t[~c], t[c])
             return -ll if np.isfinite(ll) else 1e12
         x0 = np.log([t.mean()]) if k == 1 else np.log([1.0, t.mean()])
         if name == "lognormal":
@@ -66,10 +82,12 @@ def fit_staying_time(t: np.ndarray, censored: np.ndarray) -> dict:
             "censurados": int(c.sum())}
 
 
-def density(passes: pd.DataFrame, times: pd.DataFrame, cams: pd.DataFrame, n_boot: int = 500, seed: int = 1) -> dict:
+def density(passes: pd.DataFrame, times: pd.DataFrame, cams: pd.DataFrame, n_boot: int = 500, seed: int = 1,
+            progress=None) -> dict:
     """passes: columnas camera_id, n (individuos que pasaron por el área focal en cada evento)
     times:  columnas t (s), censurado (0/1)
-    cams:   columnas camera_id, s_m2 (área focal), H_s (esfuerzo en segundos)"""
+    cams:   columnas camera_id, s_m2 (área focal), H_s (esfuerzo en segundos)
+    progress: función que recibe el avance del cálculo, de 0 a 1"""
     cams = cams.dropna(subset=["s_m2", "H_s"])
     cams = cams[(cams["s_m2"] > 0) & (cams["H_s"] > 0)]
     if cams.empty:
@@ -82,7 +100,9 @@ def density(passes: pd.DataFrame, times: pd.DataFrame, cams: pd.DataFrame, n_boo
     rng = np.random.default_rng(seed)
     boots = []
     tt, cc = times["t"].to_numpy(), times["censurado"].to_numpy()
-    for _ in range(n_boot):
+    for k in range(n_boot):
+        if progress and k % 10 == 0:
+            progress(k / n_boot)
         i = rng.integers(0, len(cams), len(cams))
         j = rng.integers(0, len(tt), len(tt)) if len(tt) else []
         if len(tt) == 0:

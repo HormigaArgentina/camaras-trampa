@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from . import classifier as clf
-from . import cloudsync, db, share, storage
+from . import archivos, cloudsync, db, external, share, storage
 from .detector import detect
 from .media import (VideoReader, exif_datetime, file_datetime, first_frame, media_type, open_photo, video_frames,
                     video_info)
@@ -176,16 +176,18 @@ def _scan_video(path: Path, step: float, model: str, size, thr: float):
     return dets, images, pres, dur, fine, len(hits)
 
 
-def process_file(path: Path, camera_id: str, settings: dict, key: str | None = None) -> int:
-    """Procesa un archivo local. `key` es su identificador de origen (ruta o dbx:/...)."""
+def process_file(path: Path, camera_id: str, settings: dict, item: storage.Item | None = None) -> int:
+    """Procesa un archivo local. `item` dice de dónde salió (ruta o dbx:/...) y su huella, si ya se calculó."""
     import time
 
     t0 = time.perf_counter()
+    item = item or storage.local_item(path)
+    item.huella = item.huella or archivos.huella(path)
     thr = float(settings["umbral_deteccion"])
     model = settings["modelo_md"]
     kind = media_type(path)
-    row = {"camera_id": camera_id, "path": key or str(path.resolve()), "filename": path.name, "tipo": kind,
-           "size_bytes": path.stat().st_size}
+    row = {"camera_id": camera_id, "path": item.key, "filename": path.name, "tipo": kind,
+           "size_bytes": path.stat().st_size, "huella": item.huella, "mtime": item.mtime}
     log = []
 
     if kind == "foto":
@@ -274,7 +276,7 @@ def process_file(path: Path, camera_id: str, settings: dict, key: str | None = N
             save_photo_preview(media_id, fr, [d for d in dets if best and d["frame_key"] == best["frame_key"]],
                                thr, poster_path(media_id))
             cloudsync.push_file(poster_path(media_id), f"cache/{poster_path(media_id).name}")
-    if kind == "video" and key is not None and key.startswith(("dbx:", "dbxlink:")):
+    if kind == "video" and item.key.startswith(("dbx:", "dbxlink:")):
         # desde Dropbox (por internet) el archivo ya está descargado: se convierte ahora
         save_video_preview(media_id, path)
     # videos locales: la vista previa se arma recién cuando alguien abre el evento en Revisar
@@ -297,11 +299,36 @@ def process_folder(location: str | Path, camera_id: str, progress: Progress | No
         progress(0.0, "Listando archivos…")
     items = storage.list_media_at(kind, value)
     with db.session() as con:
-        done = {r[0] for r in con.execute("SELECT path FROM media")}
         if not con.execute("SELECT 1 FROM cameras WHERE id=?", (camera_id,)).fetchone():
             con.execute("INSERT INTO cameras (id) VALUES (?)", (camera_id,))
-    todo = [it for it in items if it.key not in done]
-    errors, new_ids, all_ev = [], [], set()
+    reg = archivos.Registro()
+    errors, new_ids, all_ev, ya, otras, todo = [], [], set(), 0, {}, []
+
+    def ya_estaba(it, r):
+        nonlocal ya
+        ya += 1
+        reg.ubicar(r, it)
+        if r["camera_id"] != camera_id:
+            otras[r["camera_id"]] = otras.get(r["camera_id"], 0) + 1
+
+    # Primero se separa lo ya procesado, aunque haya cambiado de carpeta. Sólo se abren los que pueden ser repetidos.
+    for i, it in enumerate(items):
+        if stop_flag and stop_flag():
+            break
+        if reg.procesado(it):
+            ya += 1
+            continue
+        try:
+            if reg.parecido(it):
+                if progress:
+                    progress(0.0, f"Comprobando si ya estaban procesados: {i + 1}/{len(items)}  {it.name}")
+                if (r := reg.buscar(it)) is not None:
+                    ya_estaba(it, r)
+                    continue
+        except Exception as exc:
+            errors.append(f"{it.name}: {exc}")
+            continue
+        todo.append(it)
     if todo:
         # Cargar (y la primera vez descargar) los modelos antes de empezar: si falla,
         # se informa una sola vez en lugar de un error por cada archivo.
@@ -328,7 +355,13 @@ def process_folder(location: str | Path, camera_id: str, progress: Progress | No
             progress(i / max(1, len(todo)), msg + (f"  ·  ⚠️ con error: {len(errors)}" if errors else ""))
         try:
             with storage.local_copy(it.key) as p:
-                new_ids.append(process_file(p, camera_id, settings, key=it.key))
+                it.huella = it.huella or archivos.huella(p)
+                if (r := reg.por_huella.get(it.huella)) is not None:   # está dos veces en la misma carpeta
+                    ya_estaba(it, r)
+                    continue
+                reg.liberar(it)
+                new_ids.append(process_file(p, camera_id, settings, it))
+                reg.agregar(new_ids[-1], camera_id, it)
         except Exception as exc:  # un archivo dañado no debe frenar todo
             errors.append(f"{it.name}: {exc}")
             import traceback
@@ -346,7 +379,7 @@ def process_folder(location: str | Path, camera_id: str, progress: Progress | No
     classify_events(ev)
     all_ev.update(ev)
     cloudsync.push_db(db.WORKSPACE, force=True)
-    return {"archivos": len(items), "ya_procesados": len(items) - len(todo), "nuevos": len(new_ids),
+    return {"archivos": len(items), "ya_procesados": ya, "en_otra_camara": otras, "nuevos": len(new_ids),
             "eventos_nuevos": len(all_ev), "errores": errors}
 
 
@@ -427,6 +460,7 @@ def classify_events(event_ids: list[int] | None = None, only_unreviewed: bool = 
     kmax = int(settings["max_recortes_evento"])
     species = load_species()
     order = species["cientifico"].tolist()
+    chosen = external.active()   # modelo agregado por el usuario, si eligió uno
     local = clf.LocalModel.load(db.LOCAL_MODEL_PATH)
     seen = local.seen(order) if local.ready else np.zeros(len(order), bool)
     alpha = clf.blend_weight(local.n_train, half=60) if seen.any() else 0.0
@@ -444,7 +478,12 @@ def classify_events(event_ids: list[int] | None = None, only_unreviewed: bool = 
         if cond:
             q += " WHERE " + " AND ".join(cond)
         ids = [r[0] for r in con.execute(q)]
-    upgrade_embeddings(ids, progress)
+    if chosen:
+        predict_external(ids, chosen, progress)
+        ext = external.load(chosen, str(external.folder()))
+        resolved = external.resolve(ext.especies, species)
+    else:
+        upgrade_embeddings(ids, progress)
     with db.session() as con:
         for eid in ids:
             m = con.execute("SELECT MAX(md_conf_animal) a, MAX(md_conf_persona) p, MAX(md_conf_vehiculo) v FROM media WHERE event_id=?", (eid,)).fetchone()
@@ -452,11 +491,14 @@ def classify_events(event_ids: list[int] | None = None, only_unreviewed: bool = 
             top = []
             if a >= thr:
                 estado, md_conf = "animal", a
-                dets = con.execute(
+                dets = [] if chosen else con.execute(
                     """SELECT d.conf, d.embedding FROM detections d JOIN media mm ON mm.id=d.media_id
                        WHERE mm.event_id=? AND length(d.embedding)=? ORDER BY d.conf DESC LIMIT ?""",
                     (eid, clf.DIM * 2, kmax)).fetchall()
-                if dets:
+                if chosen:
+                    pred, conf, top = external.predict_event(con, eid, chosen, resolved, order, kmax)
+                    fuente = f"Modelo agregado: {ext.info['nombre']}"
+                elif dets:
                     E = np.stack([clf.blob_to_emb(d["embedding"]) for d in dets])
                     w = np.array([d["conf"] for d in dets])
                     pz = clf.aggregate(clf.zero_shot_probs(E, species), w)
@@ -486,23 +528,13 @@ def classify_events(event_ids: list[int] | None = None, only_unreviewed: bool = 
 
 
 # --------------------------------------------------------------- cambio de modelo
-def upgrade_embeddings(event_ids: list[int], progress: Progress | None = None) -> int:
-    """Recalcula los vectores hechos con una versión anterior de BioCLIP, sin repetir la detección.
-    Usa el archivo original si sigue en la PC; si no, la miniatura guardada, que es menos precisa."""
+def _crops(rows):
+    """Recorte de cada detección: del archivo original si sigue en la PC; si no, la miniatura
+    guardada, que es menos precisa. `rows` tiene que venir ordenado por archivo y cuadro."""
     import io
 
-    want = set(event_ids)
-    with db.session() as con:
-        rows = [r for r in con.execute(
-            "SELECT d.id, d.frame_s, d.x, d.y, d.w, d.h, m.id media_id, m.path, m.tipo, m.event_id "
-            "FROM detections d JOIN media m ON m.id=d.media_id "
-            "WHERE d.embedding IS NOT NULL AND length(d.embedding)<>? AND d.thumb IS NOT NULL "
-            "ORDER BY m.id, d.frame_s", (clf.DIM * 2,)) if r["event_id"] in want]
     last_key, last_im = None, None
-
-    def original(r):
-        """Recorte del archivo original, o None si ya no está en la PC."""
-        nonlocal last_key, last_im
+    for r in rows:
         key = (r["media_id"], r["frame_s"])
         if key != last_key:
             last_key, last_im = key, None
@@ -515,24 +547,48 @@ def upgrade_embeddings(event_ids: list[int], progress: Progress | None = None) -
                         last_im = vr.frame(r["frame_s"])
             except Exception as exc:
                 print(f"No se pudo abrir {p}: {exc}", flush=True)
-        return clf.crop(last_im, (r["x"], r["y"], r["w"], r["h"])) if last_im is not None else None
+        if last_im is not None:
+            yield clf.crop(last_im, (r["x"], r["y"], r["w"], r["h"]))
+        else:
+            with db.session() as con:
+                yield Image.open(io.BytesIO(con.execute("SELECT thumb FROM detections WHERE id=?", (r["id"],)).fetchone()[0]))
 
+
+def _recompute(event_ids: list[int], cond: str, params: tuple, compute, save: str, progress, msg: str) -> int:
+    """Aplica `compute` a los recortes de esos eventos que cumplen `cond` y guarda cada resultado."""
+    want = set(event_ids)
+    with db.session() as con:
+        rows = [r for r in con.execute(
+            "SELECT d.id, d.frame_s, d.x, d.y, d.w, d.h, m.id media_id, m.path, m.tipo, m.event_id "
+            "FROM detections d JOIN media m ON m.id=d.media_id "
+            f"WHERE d.embedding IS NOT NULL AND d.thumb IS NOT NULL AND {cond} ORDER BY m.id, d.frame_s", params)
+            if r["event_id"] in want]
+    crops = _crops(rows)
     for i in range(0, len(rows), 16):
         if progress:
-            progress(i / len(rows), f"Adaptando lo ya procesado a la IA nueva: {i} de {len(rows)} (se hace una sola vez)")
+            progress(i / len(rows), f"{msg}: {i} de {len(rows)} (se hace una sola vez)")
         part = rows[i:i + 16]
-        crops = []
-        for r in part:
-            im = original(r)
-            if im is None:
-                with db.session() as con:
-                    im = Image.open(io.BytesIO(con.execute("SELECT thumb FROM detections WHERE id=?", (r["id"],)).fetchone()[0]))
-            crops.append(im)
-        embs = clf.get_model().embed_images(crops)
+        blobs = compute([next(crops) for _ in part])
         with db.session() as con:   # se guarda de a poco: si se corta, sigue desde ahí
-            con.executemany("UPDATE detections SET embedding=? WHERE id=?",
-                            [(clf.emb_to_blob(e), r["id"]) for e, r in zip(embs, part)])
+            con.executemany(save, [(b, r["id"]) for b, r in zip(blobs, part)])
     return len(rows)
+
+
+def upgrade_embeddings(event_ids: list[int], progress: Progress | None = None) -> int:
+    """Recalcula los vectores hechos con una versión anterior de BioCLIP, sin repetir la detección."""
+    return _recompute(event_ids, "length(d.embedding)<>?", (clf.DIM * 2,),
+                      lambda ims: [clf.emb_to_blob(e) for e in clf.get_model().embed_images(ims)],
+                      "UPDATE detections SET embedding=? WHERE id=?", progress, "Adaptando lo ya procesado a la IA nueva")
+
+
+def predict_external(event_ids: list[int], model_id: str, progress: Progress | None = None) -> int:
+    """Pasa por un modelo agregado los recortes que todavía no vio."""
+    model = external.load(model_id, str(external.folder()))
+    # el identificador es hexadecimal (lo valida external.available)
+    return _recompute(event_ids, "NOT EXISTS (SELECT 1 FROM predicciones p WHERE p.det_id=d.id AND p.modelo=?)", (model_id,),
+                      lambda ims: [p.astype(np.float32).tobytes() for p in model.predict(ims)],
+                      f"INSERT OR REPLACE INTO predicciones (probs, det_id, modelo) VALUES (?, ?, '{model_id}')",
+                      progress, "Reconociendo con el modelo elegido")
 
 
 # --------------------------------------------------------------- entrenamiento

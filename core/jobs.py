@@ -44,6 +44,8 @@ def start(jobs: list[tuple[str, str]]) -> bool:
                 with _lock:
                     _state["log"].append(f"✅ {cid}: {r['nuevos']} archivos nuevos ({r['ya_procesados']} ya estaban), "
                                          f"{r['eventos_nuevos']} eventos" + (f", ⚠️ {len(r['errores'])} con error" if r["errores"] else ""))
+                    _state["log"] += [f"   ⚠️ {n} de esos archivos ya estaban cargados en la cámara {c} y quedaron ahí."
+                                      for c, n in r["en_otra_camara"].items()]
                     _state["log"] += [f"   ⚠️ {e}" for e in r["errores"][:20]]
         except Exception as exc:
             with _lock:

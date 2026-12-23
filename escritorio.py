@@ -158,7 +158,7 @@ def _hidden_imports():  # nunca se llama: le indica a PyInstaller qué módulos 
     import core.jobs, core.media, core.pipeline, core.share, core.species, core.storage, core.ui, core.watermark  # noqa
     import plotly.express, plotly.graph_objects, sklearn.linear_model, sklearn.model_selection  # noqa
     import truststore, certifi  # noqa
-    import core.training  # noqa
+    import core.archivos, core.ayuda, core.external, core.guia, core.institucional, core.training, onnxruntime  # noqa
     import openpyxl, astral.sun, astral.moon, imageio_ffmpeg, dropbox, open_clip, rapidocr_onnxruntime  # noqa
     import megadetector.detection.run_detector, megadetector.detection.pytorch_detector  # noqa
 

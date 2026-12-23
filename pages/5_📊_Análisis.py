@@ -1,3 +1,6 @@
+import hashlib
+import pickle
+
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -5,7 +8,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core import analysis as A
-from core import db
+from core import db, rest
 from core.species import common_name_map
 from core.ui import page, species
 
@@ -119,7 +122,10 @@ with tabs[2]:
     st.dataframe(per, width="stretch")
 
 # ------------------------------------------------------------------ solapamiento
-with tabs[3]:
+# Solapamiento y densidad tardan: van en funciones que se llaman al final de la página, para no demorar las otras
+# pestañas. Con st.fragment, elegir algo adentro recalcula sólo esa pestaña.
+@st.fragment
+def tab_solapamiento():
     elig = counts[counts >= 5].index.tolist()
     if len(elig) < 2:
         st.info("Se necesitan al menos 2 especies con 5 o más registros independientes.")
@@ -128,7 +134,8 @@ with tabs[3]:
         a = c1.selectbox("Especie A", elig, format_func=nm)
         b = c2.selectbox("Especie B", [e for e in elig if e != a], format_func=nm)
         xa, xb = A.to_radians(ind.loc[ind["sp"] == a, "dt"]), A.to_radians(ind.loc[ind["sp"] == b, "dt"])
-        est, lo, hi, kind = A.overlap_ci(xa, xb, n_boot=200)
+        with st.spinner("Calculando el solapamiento y su intervalo de confianza…"):
+            est, lo, hi, kind = A.overlap_ci(xa, xb, n_boot=200)
         st.metric(f"Coeficiente de solapamiento Δ ({kind})", f"{est:.2f}", help="0 = no se solapan · 1 = actividad idéntica")
         st.caption(f"IC 95 % bootstrap: {lo:.2f} – {hi:.2f} · n = {len(xa)} y {len(xb)}")
         fa, fb = A.kde(xa, grid) * 2 * np.pi / 24, A.kde(xb, grid) * 2 * np.pi / 24
@@ -142,17 +149,39 @@ with tabs[3]:
         st.plotly_chart(fig, width="stretch")
         if st.checkbox("Calcular matriz de solapamiento entre todas las especies (sin IC)"):
             M = pd.DataFrame(index=[nm(s) for s in elig], columns=[nm(s) for s in elig], dtype=float)
-            for i, s1 in enumerate(elig):
-                for s2 in elig[i:]:
-                    v = 1.0 if s1 == s2 else A.overlap(A.to_radians(ind.loc[ind["sp"] == s1, "dt"]),
-                                                       A.to_radians(ind.loc[ind["sp"] == s2, "dt"]))[0]
-                    M.loc[nm(s1), nm(s2)] = M.loc[nm(s2), nm(s1)] = round(v, 2)
+            with st.spinner("Calculando la matriz de solapamiento…"):
+                for i, s1 in enumerate(elig):
+                    for s2 in elig[i:]:
+                        v = 1.0 if s1 == s2 else A.overlap(A.to_radians(ind.loc[ind["sp"] == s1, "dt"]),
+                                                           A.to_radians(ind.loc[ind["sp"] == s2, "dt"]))[0]
+                        M.loc[nm(s1), nm(s2)] = M.loc[nm(s2), nm(s1)] = round(v, 2)
             st.plotly_chart(px.imshow(M, text_auto=True, color_continuous_scale="Greens", zmin=0, zmax=1), width="stretch")
 
 # ------------------------------------------------------------------ densidad REST
-with tabs[4]:
-    from core import rest
+def densidades(trabajos: list[tuple], n_boot: int) -> list[dict]:
+    """Calcula rest.density para cada (nombre, pasos, tiempos, cámaras) mostrando una barra de avance.
+    Lo ya calculado se guarda mientras el programa está abierto: volver a una especie es inmediato."""
+    cache = st.session_state.setdefault("rest_cache", {})
+    keys = [hashlib.sha1(pickle.dumps([n_boot] + [d.to_dict("list") for d in t[1:]])).hexdigest() for t in trabajos]
+    bar = None
+    for i, (k, (name, passes, times, cam)) in enumerate(zip(keys, trabajos)):
+        if k in cache:
+            continue
+        txt = f"⏳ Calculando la densidad: {name}" + (f" ({i + 1} de {len(trabajos)})" if len(trabajos) > 1 else "")
+        bar = bar or st.progress(0.0)
 
+        def avance(f, i=i, txt=txt):
+            total = (i + f) / len(trabajos)
+            bar.progress(total, f"{txt} · {total:.0%}")
+
+        cache[k] = rest.density(passes, times, cam, n_boot=n_boot, progress=avance)
+    if bar is not None:
+        bar.empty()
+    return [cache[k] for k in keys]
+
+
+@st.fragment
+def tab_densidad():
     st.markdown("**Modelo REST** (Random Encounter and Staying Time; Nakashima et al. 2018): "
                 "D = Y · E[T] / (s · H). No requiere reconocer individuos. Usa **todos** los pasos por el área focal "
                 "(no sólo los independientes) y el tiempo de permanencia medido en los videos.")
@@ -175,9 +204,8 @@ with tabs[4]:
         if len(times) < 2:
             st.info("Se necesitan al menos 2 eventos con tiempo de permanencia medido en video.")
         else:
-            with st.spinner("Ajustando el tiempo de permanencia y calculando el intervalo de confianza…"):
-                r = rest.density(passes, pd.DataFrame({"t": times["permanencia_s"], "censurado": times["censurado"].fillna(0)}),
-                                 cam_s, n_boot=300)
+            tdf = pd.DataFrame({"t": times["permanencia_s"], "censurado": times["censurado"].fillna(0)})
+            r = densidades([(nm(sp_d), passes, tdf, cam_s)], n_boot=300)[0]
             c = st.columns(4)
             c[0].metric("Densidad (ind/ha)", f"{r['D_km2'] / 100:.3f}", help=f"{r['D_km2']:.2f} ind/km²")
             c[1].metric("IC 95 % (ind/ha)", f"{r['IC_inf'] / 100:.3f} – {r['IC_sup'] / 100:.3f}" if r["IC_inf"] == r["IC_inf"] else "–")
@@ -196,8 +224,7 @@ with tabs[4]:
             # por sitio/ambiente o por mes, como en el artículo (el tiempo de permanencia se toma de toda la especie)
             por = st.radio("Calcular también por", ["Nada más", "Sitio / ambiente", "Mes"], horizontal=True, key="rest_por")
             if por != "Nada más":
-                tdf = pd.DataFrame({"t": times["permanencia_s"], "censurado": times["censurado"].fillna(0)})
-                rows = []
+                rows, trabajos, dias = [], [], []
                 if por == "Mes":
                     em = A.effort_by_month(eff[eff["camera_id"].isin(sel_cams)])
                     gm = g.assign(mes=g["dt"].dt.to_period("M").astype(str))
@@ -213,8 +240,10 @@ with tabs[4]:
                     if cs.empty or cs["s_m2"].fillna(0).le(0).all():
                         continue
                     pp = gp.assign(n=gp["n_individuos"].clip(lower=1))[["camera_id", "n"]]
-                    rg = rest.density(pp, tdf, cs, n_boot=200)
-                    rows.append({por: name, "Días-cámara": round(cs["dias_camara"].sum(), 1), "Pasos (Y)": rg["Y"],
+                    trabajos.append((name, pp, tdf, cs))
+                    dias.append(cs["dias_camara"].sum())
+                for (name, *_), d, rg in zip(trabajos, dias, densidades(trabajos, n_boot=200)):
+                    rows.append({por: name, "Días-cámara": round(d, 1), "Pasos (Y)": rg["Y"],
                                  "Densidad (ind/ha)": round(rg["D_km2"] / 100, 3),
                                  "IC inf": round(rg["IC_inf"] / 100, 3), "IC sup": round(rg["IC_sup"] / 100, 3),
                                  "Densidad (ind/km²)": round(rg["D_km2"], 2)})
@@ -231,19 +260,27 @@ with tabs[4]:
                 st.caption("Para cada grupo se usan sus pasos y sus días-cámara; el tiempo de permanencia se estima con "
                            "todos los eventos de la especie, para que sea estable aun con pocos datos por grupo.")
         if st.checkbox("Calcular para todas las especies"):
-            rows = []
+            rows, trabajos = [], []
             for sp_i in cand.index:
                 gi = focal[focal["sp"] == sp_i]
                 ti = gi.dropna(subset=["permanencia_s"])
                 ti = ti[ti["permanencia_s"] > 0]
                 if len(ti) < 2:
                     continue
-                ri = rest.density(gi.assign(n=gi["n_individuos"].clip(lower=1))[["camera_id", "n"]],
-                                  pd.DataFrame({"t": ti["permanencia_s"], "censurado": ti["censurado"].fillna(0)}), cam_s, n_boot=200)
-                rows.append({"Especie": nm(sp_i), "Pasos (Y)": ri["Y"], "E[T] (s)": round(ri["E[T]"], 1), "Distribución": ri["dist"],
+                trabajos.append((nm(sp_i), gi.assign(n=gi["n_individuos"].clip(lower=1))[["camera_id", "n"]],
+                                 pd.DataFrame({"t": ti["permanencia_s"], "censurado": ti["censurado"].fillna(0)}), cam_s))
+            for (name, *_), ri in zip(trabajos, densidades(trabajos, n_boot=200)):
+                rows.append({"Especie": name, "Pasos (Y)": ri["Y"], "E[T] (s)": round(ri["E[T]"], 1), "Distribución": ri["dist"],
                              "Densidad (ind/ha)": round(ri["D_km2"] / 100, 3), "IC inf": round(ri["IC_inf"] / 100, 3),
                              "IC sup": round(ri["IC_sup"] / 100, 3), "Densidad (ind/km²)": round(ri["D_km2"], 2)})
             st.dataframe(pd.DataFrame(rows), hide_index=True)
+
+with tabs[3]:
+    caja_solapamiento = st.empty()
+    caja_solapamiento.info("⏳ Preparando el cálculo…")
+with tabs[4]:
+    caja_densidad = st.empty()
+    caja_densidad.info("⏳ Preparando el cálculo…")
 
 # ------------------------------------------------------------------ por cámara
 with tabs[5]:
@@ -273,3 +310,9 @@ with tabs[6]:
         st.markdown("**Registros nocturnos según fase lunar**")
         st.dataframe(tabm, width="stretch")
         st.caption("Para comparar, tené en cuenta cuántas noches de cada fase abarcó el muestreo.")
+
+# ------------------------------------------------------------------ cálculos largos, al final
+with caja_solapamiento.container():
+    tab_solapamiento()
+with caja_densidad.container():
+    tab_densidad()

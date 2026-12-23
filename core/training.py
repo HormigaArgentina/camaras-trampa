@@ -292,11 +292,17 @@ def _event_examples(only_expert: bool = False) -> list[tuple]:
 def gather(only_own: bool = False, only_expert: bool = False) -> list[tuple]:
     """Todos los ejemplos sin repetir. Si un recorte está dos veces vale el de Revisar,
     que es donde el experto pudo haberlo corregido."""
+    from .species import canonical, load_species
+
+    listed = load_species()["cientifico"].tolist()
+    names: dict[str, str] = {}
     seen, out = set(), []
-    for ex in _event_examples(only_expert) + _photo_examples(only_own):
-        if ex[3] not in seen:
-            seen.add(ex[3])
-            out.append(ex)
+    for fid, sp, grupo, blob in _event_examples(only_expert) + _photo_examples(only_own):
+        if blob not in seen:
+            seen.add(blob)
+            if sp not in names:
+                names[sp] = canonical(sp, listed)
+            out.append((fid, names[sp], grupo, blob))
     return out
 
 
@@ -442,6 +448,18 @@ def request_stop() -> None:
 
 def start(folder: str | Path | None, mapping: dict[str, str] | None = None, by: str | None = None) -> bool:
     """Aprende de `folder` (si se indica) y entrena. False si ya hay un entrenamiento en marcha."""
+    def task(prog):
+        res = {"fotos": learn_folder(folder, mapping or {}, prog, lambda: _state["stop"], by) if folder else None}
+        if not (res["fotos"] or {}).get("detenido"):
+            res["metricas"] = train(prog)
+        return res
+
+    return run_task(task)
+
+
+def run_task(task) -> bool:
+    """Corre `task(progress)` en segundo plano. Hay un solo lugar para esto: dos tareas a la vez
+    escribirían las mismas propuestas. False si ya hay una en marcha."""
     with _lock:
         if _state["running"]:
             return False
@@ -453,9 +471,7 @@ def start(folder: str | Path | None, mapping: dict[str, str] | None = None, by: 
 
     def run():
         try:
-            res = {"fotos": learn_folder(folder, mapping or {}, prog, lambda: _state["stop"], by) if folder else None}
-            if not (res["fotos"] or {}).get("detenido"):
-                res["metricas"] = train(prog)
+            res = task(prog)
             with _lock:
                 _state["result"] = res
         except Exception as exc:

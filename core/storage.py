@@ -26,6 +26,8 @@ class Item:
     key: str
     name: str
     size: int
+    mtime: float | None = None    # fecha de modificación (sólo archivos de la PC)
+    huella: str | None = None     # ver core/archivos.py; Dropbox la informa sin descargar
 
 
 # ------------------------------------------------------------------ credenciales
@@ -107,13 +109,18 @@ def _link_list(url: str, sub: str = "") -> list:
     return entries
 
 
+def local_item(p: Path) -> Item:
+    st = p.stat()
+    return Item(str(p.resolve()), p.name, st.st_size, st.st_mtime)
+
+
 def list_media(kind: str, value: str) -> list[Item]:
     from dropbox.files import FileMetadata, FolderMetadata
 
     if kind == "local":
-        return [Item(str(p.resolve()), p.name, p.stat().st_size) for p in scan_folder(value)]
+        return [local_item(p) for p in scan_folder(value)]
     if kind == "dbx":
-        out = [Item("dbx:" + e.path_display, e.name, e.size) for e in _dbx_list(value, True)
+        out = [Item("dbx:" + e.path_display, e.name, e.size, huella=e.content_hash) for e in _dbx_list(value, True)
                if isinstance(e, FileMetadata) and Path(e.name).suffix.lower() in MEDIA_EXT]
         return sorted(out, key=lambda i: i.key.lower())
     # enlace compartido: recorrer subcarpetas a mano
@@ -125,7 +132,7 @@ def list_media(kind: str, value: str) -> list[Item]:
             if isinstance(e, FolderMetadata):
                 stack.append(rel)
             elif isinstance(e, FileMetadata) and Path(e.name).suffix.lower() in MEDIA_EXT:
-                out.append(Item(f"dbxlink:{value}|{rel}", e.name, e.size))
+                out.append(Item(f"dbxlink:{value}|{rel}", e.name, e.size, huella=e.content_hash))
     return sorted(out, key=lambda i: i.key.lower())
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .species import prompt_for
+from .species import canonical, prompt_for
 
 BIOCLIP_ID = "hf-hub:imageomics/bioclip-2"
 DIM = 768   # largo de los vectores de BIOCLIP_ID
@@ -127,7 +127,7 @@ class LocalModel:
 
     def seen(self, species_order: list[str]) -> np.ndarray:
         """Qué especies de la lista tienen ejemplos."""
-        return np.isin(species_order, self.classes)
+        return np.isin(species_order, [canonical(c, species_order) for c in self.classes])
 
     def predict(self, embs: np.ndarray, species_order: list[str]) -> np.ndarray:
         """Probabilidades reordenadas según species_order (0 para clases no vistas)."""
@@ -135,8 +135,9 @@ class LocalModel:
         out = np.zeros((len(embs), len(species_order)))
         idx = {s: i for i, s in enumerate(species_order)}
         for j, c in enumerate(self.clf.classes_):
+            c = canonical(c, species_order)
             if c in idx:
-                out[:, idx[c]] = p[:, j]
+                out[:, idx[c]] += p[:, j]
         s = out.sum(1, keepdims=True)
         s[s == 0] = 1
         return out / s

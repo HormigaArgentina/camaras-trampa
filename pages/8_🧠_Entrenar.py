@@ -6,8 +6,9 @@ import pandas as pd
 import streamlit as st
 
 from core import classifier as clf
-from core import db, jobs, training
+from core import db, external, guia, jobs, training
 from core.desktop import folder_input
+from core.species import add_species, missing_species
 from core.ui import label_options, page, species
 
 page("Entrenar", "🧠")
@@ -29,7 +30,7 @@ def show_result(s):
     r = s["result"]
     if not r:
         return
-    f = r["fotos"]
+    f = r.get("fotos")
     if f:
         parts = [f"{f['nuevas']} fotos nuevas"]
         if f["repetidas"]:
@@ -77,6 +78,20 @@ if jobs.status()["running"]:
 # ---------------------------------------------------------------- cuánto acierta
 model = clf.LocalModel.load(db.LOCAL_MODEL_PATH)
 m = model.metrics if model.ready else {}
+missing = missing_species(model.classes, sp_df["cientifico"]) if model.ready else []
+if missing and not busy:
+    with st.container(border=True):
+        st.warning("El programa aprendió especies que no están en tu lista, y por eso **no las va a proponer** en tus cámaras. "
+                   "Agregá las que puedan aparecer en tu zona.")
+        chosen = st.multiselect("Especies para agregar", missing, default=missing)
+        if st.button("➕ Agregar a la lista y volver a clasificar", type="primary", disabled=not chosen):
+            add_species(chosen)
+            training.start(None)
+            st.rerun()
+        st.caption("El nombre común y si se guardan sus imágenes se cambian en ⚙️ Configuración → Lista de especies.")
+if external.active():
+    st.info("Tus cámaras se están clasificando con un modelo agregado. Lo que entrenes acá se guarda y se usa cuando vuelvas "
+            "al modelo del programa, en 🧩 Modelo.")
 if "exactitud_cv" in m:
     st.subheader("Cuánto acierta")
     c = st.columns(3)
@@ -98,7 +113,9 @@ if "exactitud_cv" in m:
                 "confunde_con": "La confunde más con"})
             st.caption("Con menos de unas 20 fotos de una especie el porcentaje es muy poco preciso.")
 
-tab_fotos, tab_compartir, tab_sumar = st.tabs(["📷 Enseñarle con mis fotos", "📤 Compartir lo aprendido", "📥 Sumar lo de otros"])
+tab_fotos, tab_compartir, tab_sumar = st.tabs(
+    ["📷 Enseñarle con mis fotos", "📤 Compartir lo aprendido", "📥 Sumar lo de otros"],
+    default=guia.pestana({"fotos": "📷 Enseñarle con mis fotos", "compartir": "📤 Compartir lo aprendido"}))
 
 # ---------------------------------------------------------------- fotos propias
 with tab_fotos:
@@ -151,8 +168,8 @@ with tab_fotos:
                         st.rerun()
                     else:
                         st.warning("Escribí género y especie, con mayúscula sólo en el género.")
-                st.caption("La IA sólo va a proponer en tus cámaras las especies de la lista de ⚙️ Configuración. "
-                           "Las otras igual sirven para compartir con gente de otros lugares.")
+                st.caption("La IA sólo propone en tus cámaras las especies de tu lista. Al terminar de entrenar vas a poder agregar "
+                           "las que falten.")
             mapping = {r[col]: r["Especie"] for _, r in table.iterrows() if r["Especie"] != "No usar"}
             n = sum(len(found[k]) for k in mapping)
             st.caption(f"{n} fotos de {len(set(mapping.values()))} especies. Sin placa de video tarda entre 1 y 3 segundos "

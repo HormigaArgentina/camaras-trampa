@@ -20,7 +20,8 @@ for pkg in ("streamlit", "torch", "torchvision", "open_clip_torch", "megadetecto
         pass
 
 # Archivos de la aplicación (Streamlit los lee desde el disco)
-datas += [("Inicio.py", "."), ("pages", "pages"), ("core", "core"), ("especies.csv", "."), (".streamlit", ".streamlit")]
+datas += [("Inicio.py", "."), ("pages", "pages"), ("core", "core"), ("especies.csv", "."), (".streamlit", ".streamlit"),
+          ("recursos", "recursos")]
 hiddenimports += ["sklearn.linear_model", "sklearn.model_selection", "sklearn.metrics", "openpyxl",
                   "scipy.special", "scipy.optimize", "cv2", "PIL.ImageDraw"]
 

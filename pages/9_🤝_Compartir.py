@@ -4,7 +4,7 @@ import io
 import pandas as pd
 import streamlit as st
 
-from core import db, jobs, share
+from core import db, guia, jobs, share
 from core.desktop import is_desktop, open_original
 from core.ui import page
 
@@ -12,7 +12,8 @@ page("Compartir registros", "🤝")
 st.markdown("Pasale a otra persona **lo procesado, sin las fotos**: cámaras, registros, especies y revisiones en un solo archivo. "
             "Ella lo abre en esta misma página de su programa y puede ver los registros, el análisis y la planilla.")
 
-tab_exp, tab_imp, tab_unir = st.tabs(["📤 Exportar", "📥 Importar", "🔗 Unir cámaras"])
+tab_exp, tab_imp, tab_unir = st.tabs(["📤 Exportar", "📥 Importar", "🔗 Unir cámaras"],
+                                     default=guia.pestana({"exportar": "📤 Exportar", "importar": "📥 Importar"}))
 procesando = jobs.status()["running"]
 
 
@@ -44,9 +45,10 @@ with tab_exp:
                                    "Compartida por": v["origen"].fillna("")}), hide_index=True, width="stretch")
         if st.button("📤 Crear archivo", type="primary", disabled=not sel or not autor.strip()):
             db.set_setting("autor_compartir", autor.strip())
-            data = share.export_data(autor, sel, coord)
-            st.session_state["camtrap_out"] = share.write_file(
-                data, db.WORKSPACE / "compartidos" / share.default_filename(autor))
+            with st.spinner("Creando el archivo…"):
+                data = share.export_data(autor, sel, coord)
+                st.session_state["camtrap_out"] = share.write_file(
+                    data, db.WORKSPACE / "compartidos" / share.default_filename(autor))
         if not autor.strip():
             st.caption("Escribí tu nombre para poder crear el archivo.")
         out = st.session_state.get("camtrap_out")
@@ -116,7 +118,8 @@ with tab_imp:
         if procesando:
             st.warning("Esperá a que termine el procesamiento en curso para importar.")
         if st.button("📥 Importar", type="primary", disabled=procesando):
-            st.session_state["camtrap_res"] = share.import_data(data, dec, modo)
+            with st.spinner("Importando los registros…"):
+                st.session_state["camtrap_res"] = share.import_data(data, dec, modo)
             st.session_state["camtrap_n"] += 1
             st.session_state.pop("camtrap_key", None)
             st.rerun()
@@ -139,5 +142,6 @@ with tab_unir:
         drop = c2.selectbox("Cámara que se une a ella y desaparece", [i for i in ids if i != keep])
         ok = st.checkbox(f"Confirmo que «{keep}» y «{drop}» son la misma cámara")
         if st.button("🔗 Unir", type="primary", disabled=not ok or procesando):
-            st.session_state["unir_res"] = share.merge_cameras(keep, drop)
+            with st.spinner("Uniendo las cámaras…"):
+                st.session_state["unir_res"] = share.merge_cameras(keep, drop)
             st.rerun()

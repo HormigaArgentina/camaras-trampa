@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS events (
     revisor TEXT, revisado_en TEXT, notas TEXT,
     presencia_s REAL
 );
+CREATE TABLE IF NOT EXISTS predicciones (    -- lo que dijo un modelo agregado (core/external.py) de cada recorte
+    det_id INTEGER NOT NULL, modelo TEXT NOT NULL, probs BLOB NOT NULL, PRIMARY KEY (det_id, modelo)
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS ix_media_cam ON media(camera_id, fecha_hora);
 CREATE INDEX IF NOT EXISTS ix_det_media ON detections(media_id);
@@ -74,6 +77,7 @@ DEFAULT_SETTINGS = {
     "intervalo_independencia_min": 60,  # 1 h, como en Sabattini et al. 2026
     "max_recortes_evento": 8,
     "modelo_md": "MDV5A",
+    "modelo_especies": "",  # "" = el del programa; si no, el identificador de un modelo agregado
     "md_tam_foto": 960,     # lado mayor (px) con que el detector analiza las fotos (1280 = máxima precisión)
     "md_tam_video": 640,    # ídem para cada cuadro de video (1080p): 4 veces más rápido que 1280
     "video_modo": "inteligente",  # inteligente: el video se mira según lo que mostraron las fotos; completo: siempre todo
@@ -95,6 +99,9 @@ def connect() -> sqlite3.Connection:
         con.execute("ALTER TABLE media ADD COLUMN eliminado_en TEXT")
     for col, typ in (("video_paso_s", "REAL"), ("video_analisis", "TEXT")):
         if col not in cols:  # cómo se analizó cada video (modo inteligente)
+            con.execute(f"ALTER TABLE media ADD COLUMN {col} {typ}")
+    for col, typ in (("huella", "TEXT"), ("mtime", "REAL")):
+        if col not in cols:  # para reconocer cada archivo por su contenido (core/archivos.py)
             con.execute(f"ALTER TABLE media ADD COLUMN {col} {typ}")
     # migraciones para el modelo REST (densidad)
     ecols = {r[1] for r in con.execute("PRAGMA table_info(events)")}

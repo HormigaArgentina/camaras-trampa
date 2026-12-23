@@ -8,7 +8,7 @@ import pandas as pd
 
 from . import analysis as A
 from . import cloudsync, db, storage
-from .species import common_name_map, keep_media_map, load_species
+from .species import SPECIAL, VACIO, common_name_map, keep_media_map, load_species
 
 
 def events_table(use_predictions: bool = True) -> pd.DataFrame:
@@ -28,8 +28,8 @@ def events_table(use_predictions: bool = True) -> pd.DataFrame:
         "Fecha": dt.dt.date, "Hora": dt.dt.time, "Temperatura (°C)": e["temp_c"],
         "Nº de registro (sello)": e["num_registros"], "Archivos": e["archivos"],
         "Fotos": e["n_fotos"], "Videos": e["n_videos"],
-        "Detector": e["md_estado"], "Confianza detector": e["md_conf"].round(3),
-        "Especie (IA)": e["pred_especie"], "Confianza IA": e["pred_conf"].round(3), "Fuente IA": e["pred_fuente"],
+        "Detector": e["md_estado"], "Confianza detector": e["md_conf"].astype(float).round(3),
+        "Especie (IA)": e["pred_especie"], "Confianza IA": e["pred_conf"].astype(float).round(3), "Fuente IA": e["pred_fuente"],
         "Especie (validada)": e["especie"], "Nombre común": e["especie_final"].map(lambda s: names.get(s, s) if s else None),
         "Grupo": e["especie_final"].map(grp), "Individuos": e["n_individuos"],
         "Permanencia en video (s)": e["presencia_s"],
@@ -40,6 +40,61 @@ def events_table(use_predictions: bool = True) -> pd.DataFrame:
         "Fase lunar": [A.moon_phase_name(d) for d in dt.dt.date],
     })
     return out
+
+
+SIN_NADA = "Sin nada (vacío)"
+SIN_CLASIFICAR = "Todavía sin clasificar"
+ORIGENES = ["Confirmado en la revisión", "Corregido en la revisión", "Aceptado en bloque", "Propuesta de la IA, sin revisar",
+            SIN_CLASIFICAR]
+
+
+def files_table() -> pd.DataFrame:
+    """Listado completo: una fila por foto o video, también los vacíos, con lo que se le asignó y quién lo decidió.
+
+    La especie se asigna al evento (las fotos y el video de un mismo disparo), así que «En este archivo» aclara
+    si el animal se ve en ése o sólo en los otros del mismo disparo."""
+    thr = float(db.get_settings()["umbral_deteccion"])
+    sp = load_species()
+    names, grp = common_name_map(sp), dict(zip(sp["cientifico"], sp["grupo"]))
+    m = db.df("""SELECT m.camera_id, m.filename, m.tipo, m.fecha_hora, m.num_registro, m.event_id, m.video_analisis,
+                 COALESCE(m.md_conf_animal,0) animal, COALESCE(m.md_conf_persona,0) persona,
+                 COALESCE(m.md_conf_vehiculo,0) vehiculo,
+                 e.pred_especie, e.pred_conf, e.pred_fuente, e.especie, e.n_individuos, COALESCE(e.revisado,0) revisado, e.revisor
+                 FROM media m LEFT JOIN events e ON e.id=m.event_id ORDER BY m.camera_id, m.fecha_hora, m.filename""")
+    for col in ("pred_especie", "especie", "revisor", "video_analisis"):  # sin dato = None, no NaN
+        m[col] = m[col].astype(object).where(m[col].notna(), None)
+
+    def origen(r):
+        if r.revisado:
+            if str(r.revisor or "").endswith("(bloque)"):
+                return ORIGENES[2]
+            return ORIGENES[0] if r.especie == r.pred_especie else ORIGENES[1]
+        return ORIGENES[3] if r.pred_especie else SIN_CLASIFICAR
+
+    def en_archivo(r):
+        if r.video_analisis == "omitido":
+            return "Video no analizado: las fotos estaban vacías"
+        conf, que = max((r.animal, "un animal"), (r.persona, "una persona"), (r.vehiculo, "un vehículo"))
+        return f"Se detectó {que} ({conf:.0%})" if conf >= thr else "No se detectó nada"
+
+    def nombre(s):
+        return SIN_NADA if s == VACIO else names.get(s, s) if s else ""
+
+    rows = list(m.itertuples(index=False))
+    final = [(r.especie if r.revisado else r.pred_especie) or None for r in rows]
+    return pd.DataFrame({
+        "Cámara": m["camera_id"], "Archivo": m["filename"], "Tipo": m["tipo"], "Fecha y hora": m["fecha_hora"],
+        "Asignado": [nombre(s) or SIN_CLASIFICAR for s in final],
+        "Quién lo decidió": [origen(r) for r in rows],
+        "En este archivo": [en_archivo(r) for r in rows],
+        "Propuesta de la IA": [nombre(r.pred_especie) for r in rows],
+        "Confianza de la IA (%)": (m["pred_conf"].astype(float) * 100).round(),
+        "Nombre científico": [s if s and s not in SPECIAL else "" for s in final],
+        "Grupo": [grp.get(s, "") for s in final],
+        "Individuos": m["n_individuos"].where(m["revisado"] == 1).astype("Int64"),
+        "Revisor/a": m["revisor"].fillna(""), "Fuente de la propuesta": m["pred_fuente"].fillna(""),
+        "Nº registro": m["num_registro"].astype("Int64"), "ID evento": m["event_id"].astype("Int64"),
+    })
 
 
 def record_table_camtrapr(interval_min: float) -> pd.DataFrame:
@@ -60,7 +115,7 @@ def to_excel(path: Path, use_predictions: bool = True) -> Path:
                      fuente_fecha AS "Fuente fecha", temp_c AS "Temperatura (°C)", num_registro AS "Nº registro",
                      md_conf_animal AS "Conf. animal", md_conf_persona AS "Conf. persona",
                      video_presencia_s AS "Permanencia (s)", video_primera_s AS "Aparece (s)", video_ultima_s AS "Sale (s)",
-                     event_id AS "ID evento", CASE WHEN path LIKE 'importado:%' THEN '(compartido, sin archivo)' ELSE path END AS Ruta FROM media ORDER BY camera_id, fecha_hora""")
+                     event_id AS "ID evento", CASE WHEN path LIKE 'importado:%' THEN '(compartido, sin archivo)' WHEN path LIKE 'reemplazado:%' THEN '(ya no está en su ubicación original)' ELSE path END AS Ruta FROM media ORDER BY camera_id, fecha_hora""")
     ev = db.df("SELECT * FROM events")
     ind = A.independent(A.records(ev), s["intervalo_independencia_min"])
     eff = A.effort(db.df("SELECT camera_id, fecha_hora FROM media"), db.df("SELECT * FROM cameras"))

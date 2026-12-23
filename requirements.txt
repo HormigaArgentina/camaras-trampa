@@ -1,5 +1,5 @@
 # Interfaz web
-streamlit>=1.50
+streamlit>=1.52
 starlette<1.6   # con 1.10+, Streamlit 1.60 (el último compatible con megadetector) no entrega .zip, imágenes ni videos
 plotly>=5.20
 # Datos

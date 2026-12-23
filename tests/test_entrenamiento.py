@@ -6,12 +6,13 @@ import zipfile
 from datetime import datetime
 
 import numpy as np
+import pandas as pd
 import pytest
 from PIL import Image
 
 from core import classifier as clf
 from core import db, training
-from core.species import DEFAULT_CSV, load_species
+from core.species import DEFAULT_CSV, add_species, canonical, load_species, missing_species
 
 
 @pytest.fixture
@@ -206,3 +207,35 @@ def test_eventos_revisados(ws, monkeypatch):
     assert info["fotos"] == 1                        # ni el vacío ni el aceptado en bloque
     assert len(training.gather()) == 2
     assert training.import_package(data)["repetidas"] == 1
+
+
+def test_agregar_a_la_lista_las_especies_aprendidas(ws):
+    fill(1, ["Puma concolor", "Tapirus terrestris", "Zenaida auriculata"])
+    lista = load_species(DEFAULT_CSV)
+    db.WORKSPACE.mkdir(parents=True, exist_ok=True)
+    pd.read_csv(DEFAULT_CSV, dtype=str).query("cientifico != 'Zenaida auriculata'").to_csv(db.SPECIES_PATH, index=False)
+    training.train()
+    model = clf.LocalModel.load(db.LOCAL_MODEL_PATH)
+    faltan = missing_species(model.classes, load_species()["cientifico"])
+    assert faltan == ["Tapirus terrestris", "Zenaida auriculata"]
+    x = vec(1, np.random.default_rng(5))[None]
+    assert add_species(faltan) == faltan and add_species(faltan) == []
+    sp = load_species()
+    order = sp["cientifico"].tolist()
+    assert missing_species(model.classes, order) == [] and len(order) == len(lista) + 1
+    assert order[int(model.predict(x, order).argmax())] == "Tapirus terrestris"
+    assert sp.set_index("cientifico").loc["Zenaida auriculata", "comun"] == "Torcaza"
+
+
+def test_perro_con_sus_dos_nombres(ws):
+    lista = load_species(DEFAULT_CSV)["cientifico"].tolist()
+    assert canonical("Canis lupus familiaris", lista) == "Canis familiaris"
+    assert canonical("Sus scrofa", lista) == "Sus scrofa" and canonical("Lycalopex griseus", lista) == "Lycalopex griseus"
+    fill(1, ["Puma concolor", "Canis lupus familiaris"])
+    assert {e[1] for e in training.gather()} == {"Puma concolor", "Canis familiaris"}
+    # un modelo entrenado con el nombre largo también sirve
+    X = np.stack([clf.blob_to_emb(e[3]) for e in training.gather()])
+    y = [e[1].replace("Canis familiaris", "Canis lupus familiaris") for e in training.gather()]
+    m = clf.LocalModel(clf._fit(X, y), sorted(set(y)), len(y))
+    assert m.seen(lista).sum() == 2
+    assert lista[int(m.predict(vec(1, np.random.default_rng(5))[None], lista).argmax())] == "Canis familiaris"

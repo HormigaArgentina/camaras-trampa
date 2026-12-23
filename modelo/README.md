@@ -34,5 +34,5 @@ acertar el 59 % al 88 %. Esa medida mezcla fotos de las mismas cámaras: en luga
 
 Con menos de unas 20 fotos el porcentaje es muy poco preciso.
 
-El programa sólo propone especies que estén en la lista de **⚙️ Configuración**. *Zenaida auriculata*, *Furnarius rufus* y
-*Canis lupus familiaris* no vienen en la lista inicial: hay que agregarlas para que las proponga.
+El programa sólo propone especies que estén en la lista de **⚙️ Configuración**. Si aprendió alguna que falta, **🧠 Entrenar**
+avisa y la agrega con un botón (desde la v0.3.0).

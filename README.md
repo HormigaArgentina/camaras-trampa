@@ -30,6 +30,7 @@ para mejorar el **modelo común**.
 | Aprendizaje | Aprende de los eventos revisados, de fotos propias ya identificadas y de los aportes de otras personas | Regresión logística sobre los vectores de BioCLIP 2. Su peso crece con los ejemplos |
 | Precisión | Sensibilidad del detector, exactitud por especie, matriz de confusión, calibración del % | Compara la propuesta de la IA con la decisión del experto |
 | Análisis | IAR, ocupación ingenua, riqueza, Shannon, Simpson, Pielou, Chao1, curvas de acumulación, relojes de actividad, densidad kernel, solapamiento Δ con IC bootstrap, período diurno/nocturno/crepuscular, temperatura, fase lunar | Mismos métodos que los paquetes `overlap` y `camtrapR` de R |
+| Listado de archivos | Una fila por foto o video, también los vacíos, con la especie asignada y si la propuso la IA o la confirmó el experto | Se filtra en pantalla y se descarga en Excel o CSV |
 | Exportar | Planilla Excel (eventos, archivos, registros independientes en formato camtrapR, resumen, esfuerzo) y copia de los archivos que valen la pena | Ganado, personas, vehículos y vacíos quedan en la planilla, pero sus imágenes **no** se copian. Los originales nunca se borran |
 
 ## Programa para Windows (recomendado)
@@ -73,6 +74,8 @@ Se abre el navegador en `http://localhost:8501`.
 4. **🎯 Precisión y entrenamiento**: ver cuánto acierta la IA y re-entrenarla con lo revisado.
 5. **📊 Análisis** y **💾 Exportar**.
 6. **🧠 Entrenar**: enseñarle con fotos propias y sumar lo aprendido por otras personas.
+7. **📋 Listado de archivos**: ver qué se le asignó a cada foto y video, incluidos los que no tenían nada.
+8. **❓ Ayuda**: qué hacer en cada caso, y el manual de usuario en PDF.
 
 ### Entrenar con fotos propias
 
@@ -80,7 +83,7 @@ En **🧠 Entrenar** se elige una carpeta de fotos con la especie en el **nombre
 (tres letras del género y tres del epíteto: `CT4_20221110_0047_Lycgym.JPG`) o en **una subcarpeta por especie**
 (nombre común o científico). Los códigos dudosos se muestran para confirmarlos antes de entrenar.
 El programa busca el animal en cada foto, aprende de él y muestra cuánto acierta antes y después, medido con fotos
-que no usó para aprender. Estas fotos no entran en los registros ni en los análisis.
+que no usó para aprender. Si aprendió especies que no están en tu lista, avisa y las agrega con un botón. Estas fotos no entran en los registros ni en los análisis.
 
 ### Entrenar entre varios
 
@@ -90,6 +93,13 @@ que no usó para aprender. Estas fotos no entran en los registros ni en los aná
 3. Con *Incluir también lo que sumé de otras personas* genera el archivo común y lo reparte.
 
 Una misma foto nunca se cuenta dos veces. Si dos personas le pusieron especies distintas, cada una conserva la suya.
+
+### Usar otro modelo de especies
+
+En **🧩 Modelo** se elige entre el modelo del programa y uno agregado. Para agregar uno hacen falta un clasificador en formato
+ONNX (`.onnx`, una imagen en color como entrada y un puntaje por especie como salida) y la lista de especies (`.txt`, una por
+línea, en el mismo orden). El programa le pasa el recorte de cada animal. La página muestra cómo convertir un modelo de PyTorch
+o de YOLO y mide cuánto acierta en los eventos ya revisados. No se aceptan `.pt`, `.pkl` ni `.h5`: pueden ejecutar código al abrirse.
 
 ### Compartir lo procesado con otra persona (sin fotos)
 
@@ -150,11 +160,14 @@ pages/                 páginas de la app
 core/watermark.py      lectura del sello
 core/detector.py       MegaDetector
 core/classifier.py     BioCLIP + modelo local entrenable
+core/external.py       modelos de especies que agrega el usuario (ONNX)
 core/training.py       fotos propias y archivos de aprendizaje para compartir
+core/archivos.py       reconoce cada archivo ya procesado por su contenido
 core/pipeline.py       procesamiento de archivos, eventos y clasificación
 core/analysis.py       métodos de biodiversidad
 core/export.py         planilla y copia de archivos
 core/share.py          exportar e importar registros sin fotos (archivo .camtrap)
+recursos/manual.md     texto de la Ayuda y del manual; el PDF se rehace con herramientas/manual_pdf.py
 procesar.py            procesamiento por línea de comandos
 especies.csv           lista de especies del lugar (editable)
 tests/                 pruebas (python -m pytest tests)

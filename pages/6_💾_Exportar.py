@@ -14,7 +14,8 @@ use_pred = st.checkbox("Incluir la propuesta de la IA en los eventos no revisado
 c1, c2 = st.columns(2)
 if c1.button("Generar planilla Excel", type="primary"):
     path = db.WORKSPACE / f"planilla_camaras_trampa_{datetime.now():%Y%m%d_%H%M}.xlsx"
-    export.to_excel(path, use_pred)
+    with st.spinner("Armando la planilla…"):
+        export.to_excel(path, use_pred)
     st.session_state["xlsx"] = path
     from core import cloudsync
     if cloudsync.enabled():
@@ -27,6 +28,7 @@ if "xlsx" in st.session_state and Path(st.session_state["xlsx"]).exists():
 tab = export.events_table(use_pred)
 c2.download_button("⬇️ Descargar eventos (CSV)", tab.to_csv(index=False).encode("utf-8-sig"), "eventos.csv", "text/csv")
 st.caption("Hojas: Eventos, Archivos, Independientes (formato camtrapR para análisis en R), Resumen especies, Esfuerzo.")
+st.page_link("pages/10_📋_Listado_de_archivos.py", label="Ver el listado archivo por archivo, con la especie asignada", icon="📋")
 st.dataframe(tab.head(200), width="stretch", hide_index=True)
 
 st.divider()
